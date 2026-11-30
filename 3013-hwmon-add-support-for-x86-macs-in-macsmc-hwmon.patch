@@ -187,7 +187,7 @@ index 14b68cf8c..177aa8976 100644
  	default:
  		return 0;
  	}
-@@ -800,6 +834,578 @@ static int macsmc_hwmon_create_sensor(struct device *dev, struct apple_smc *smc,
+@@ -800,6 +834,602 @@ static int macsmc_hwmon_create_sensor(struct device *dev, struct apple_smc *smc,
  	return 0;
  }
  
@@ -1033,4 +1033,3 @@ index 14b68cf8c..177aa8976 100644
 +MODULE_ALIAS("platform:macsmc-hwmon");
 -- 
 2.55.0
-
