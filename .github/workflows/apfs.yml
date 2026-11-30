@@ -7,7 +7,9 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Forks pick up APFS changes through their upstream patch sync.
   Publish-Mainline:
+    if: github.repository == 't2linux/linux-t2-patches'
     runs-on: ubuntu-latest
     steps:
 
@@ -84,6 +86,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           branch: ${{ github.ref }}
   Publish-LTS:
+    if: github.repository == 't2linux/linux-t2-patches'
     runs-on: ubuntu-latest
     steps:
 
