@@ -15,11 +15,11 @@ MacPros,etc), using macsmc-ac.
 
 Signed-off-by: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 ---
- drivers/power/supply/macsmc-power.c | 790 ++++++++++++++++++++++------
- 1 file changed, 641 insertions(+), 149 deletions(-)
+ drivers/power/supply/macsmc-power.c | 795 ++++++++++++++++++++++------
+ 1 file changed, 645 insertions(+), 150 deletions(-)
 
 diff --git a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-power.c
-index ced37a701..323950a61 100644
+index ced37a701..085dcf639 100644
 --- a/drivers/power/supply/macsmc-power.c
 +++ b/drivers/power/supply/macsmc-power.c
 @@ -7,8 +7,11 @@
@@ -630,7 +630,7 @@ index ced37a701..323950a61 100644
  		break;
  	default:
  		return -EINVAL;
-@@ -634,6 +1035,19 @@ static int macsmc_power_event(struct notifier_block *nb, unsigned long event, vo
+@@ -634,6 +1035,23 @@ static int macsmc_power_event(struct notifier_block *nb, unsigned long event, vo
  	return NOTIFY_DONE;
  }
  
@@ -646,11 +646,15 @@ index ced37a701..323950a61 100644
 +	}
 +}
 +
++static void macsmc_power_put_adapter(void *adapter)
++{
++	acpi_dev_put(adapter);
++}
 +
  static int macsmc_power_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -667,18 +1081,23 @@ static int macsmc_power_probe(struct platform_device *pdev)
+@@ -667,18 +1085,23 @@ static int macsmc_power_probe(struct platform_device *pdev)
  		return ret;
  
  	/*
@@ -678,7 +682,7 @@ index ced37a701..323950a61 100644
  		has_ac_adapter = true;
  
  	if (!has_battery && !has_ac_adapter)
-@@ -694,118 +1113,160 @@ static int macsmc_power_probe(struct platform_device *pdev)
+@@ -694,118 +1117,170 @@ static int macsmc_power_probe(struct platform_device *pdev)
  
  		nprops = 0;
  
@@ -759,6 +763,16 @@ index ced37a701..323950a61 100644
 -			power->batt_desc.charge_behaviours =
 -				BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO);
 +		if (smc->is_acpi) {
++			power->adapter = acpi_dev_get_first_match_dev("ACPI0003", NULL, -1);
++			if (!power->adapter)
++				return -ENODEV;
++
++			/* Release the adapter after both managed supplies are unregistered. */
++			ret = devm_add_action_or_reset(dev, macsmc_power_put_adapter,
++						       power->adapter);
++			if (ret)
++				return ret;
++
 +			props[nprops++] = POWER_SUPPLY_PROP_STATUS;
 +			props[nprops++] = POWER_SUPPLY_PROP_PRESENT;
 +			props[nprops++] = POWER_SUPPLY_PROP_VOLTAGE_NOW;
@@ -942,7 +956,7 @@ index ced37a701..323950a61 100644
  		psy_cfg.drv_data = power;
  		power->batt = devm_power_supply_register(dev, &power->batt_desc, &psy_cfg);
  		if (IS_ERR(power->batt)) {
-@@ -829,16 +1290,27 @@ static int macsmc_power_probe(struct platform_device *pdev)
+@@ -829,16 +1304,27 @@ static int macsmc_power_probe(struct platform_device *pdev)
  		/* Online status is fundamental */
  		props[nprops++] = POWER_SUPPLY_PROP_ONLINE;
  
@@ -979,47 +993,37 @@ index ced37a701..323950a61 100644
  		if (nprops > MACSMC_MAX_AC_PROPS)
  			return -ENOMEM;
  
-@@ -858,9 +1330,22 @@ static int macsmc_power_probe(struct platform_device *pdev)
+@@ -858,9 +1344,13 @@ static int macsmc_power_probe(struct platform_device *pdev)
  	if (!power->batt && !power->ac)
  		return -ENODEV;
  
 -	power->nb.notifier_call = macsmc_power_event;
 -	blocking_notifier_chain_register(smc->event_handlers, &power->nb);
+-
 +	if (!smc->is_acpi) {
 +		power->nb.notifier_call = macsmc_power_event;
 +		blocking_notifier_chain_register(smc->event_handlers, &power->nb);
-+	} else if (power->has_battery) {
-+		power->adapter = acpi_dev_get_first_match_dev("ACPI0003", NULL, -1);
-+		if (!power->adapter)
-+			return -ENODEV;
- 
-+		ret = acpi_dev_install_notify_handler(power->adapter, ACPI_DEVICE_NOTIFY,
-+					macsmc_power_acpi_notify, power);
-+		if (ret) {
-+			acpi_dev_put(power->adapter);
-+			power->adapter = NULL;
-+			return ret;
-+		}
++	} else if (power->adapter) {
++		return acpi_dev_install_notify_handler(power->adapter, ACPI_DEVICE_NOTIFY,
++						       macsmc_power_acpi_notify, power);
 +	}
  	return 0;
  }
  
-@@ -868,7 +1353,13 @@ static void macsmc_power_remove(struct platform_device *pdev)
+@@ -868,7 +1358,11 @@ static void macsmc_power_remove(struct platform_device *pdev)
  {
  	struct macsmc_power *power = dev_get_drvdata(&pdev->dev);
  
 -	blocking_notifier_chain_unregister(power->smc->event_handlers, &power->nb);
 +	if (!power->smc->is_acpi)
 +		blocking_notifier_chain_unregister(power->smc->event_handlers, &power->nb);
-+	else if (power->has_battery) {
++	else if (power->adapter)
 +		acpi_dev_remove_notify_handler(power->adapter, ACPI_DEVICE_NOTIFY,
 +				macsmc_power_acpi_notify);
-+		acpi_dev_put(power->adapter);
-+	}
  }
  
  static const struct platform_device_id macsmc_power_id[] = {
-@@ -891,3 +1382,4 @@ MODULE_LICENSE("Dual MIT/GPL");
+@@ -891,3 +1385,4 @@ MODULE_LICENSE("Dual MIT/GPL");
  MODULE_DESCRIPTION("Apple SMC battery and power management driver");
  MODULE_AUTHOR("Hector Martin <marcan@marcan.st>");
  MODULE_AUTHOR("Michael Reeves <michael.reeves077@gmail.com>");
