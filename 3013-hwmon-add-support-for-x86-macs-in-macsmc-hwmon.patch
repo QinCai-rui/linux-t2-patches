@@ -1033,4 +1033,3 @@ index 14b68cf8c..d531eb412 100644
 +MODULE_ALIAS("platform:macsmc-hwmon");
 -- 
 2.55.0
-
