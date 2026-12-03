@@ -26,5 +26,5 @@ jobs:
         run: |
           docker run --rm -v "$PWD/fedora:/repo:ro" \
             -v "$PWD/patches:/repo/kernel/linux-t2-patches:ro" -w /repo \
-            ghcr.io/t2linux/fedora-ci@sha256:f7ccae47d68ec9f8b225828f46277395adb563dffccc293ddc3b6a23eb6b5492 \
+            ghcr.io/t2linux/fedora-ci:45 \
             bash -euc 'KERNEL_VERSION=$(bash kernel/latest-fedora-version.sh); export KERNEL_VERSION; bash kernel/check-prep.sh --install-deps'
