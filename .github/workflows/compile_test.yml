@@ -3,6 +3,10 @@ on: [push, workflow_dispatch]
 jobs:
   compiletest:
     runs-on: ubuntu-latest
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
     steps:
     - name: Checkout Repo
       uses: actions/checkout@v7
@@ -25,7 +29,7 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y build-essential fakeroot libncurses-dev bison flex libssl-dev libelf-dev \
             openssl dkms libudev-dev libpci-dev libiberty-dev autoconf wget xz-utils git \
-            libcap-dev bc rsync cpio dh-modaliases debhelper kernel-wedge curl gawk dwarves zstd
+            libcap-dev bc rsync cpio dh-modaliases debhelper kernel-wedge curl gawk dwarves zstd ccache
     - name: Checkpatch
       run: |
         source ./version
@@ -50,6 +54,22 @@ jobs:
             cat $(find . -type f -name '*.rej') /dev/null
       if: always() && (steps.apply-patches.outcome == 'failure')
 
+    - name: Identify kernel and compiler versions
+      id: build-inputs
+      run: |
+        source ./version
+        printf 'kernel=%s\n' "$KVER" >> "$GITHUB_OUTPUT"
+        printf 'gcc=%s\n' "$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+
+    - name: Cache compiler outputs
+      uses: actions/cache@v6.1.0
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        # Use a new key when build inputs change, while reusing objects from earlier patch revisions.
+        key: kernel-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-inputs.outputs.kernel }}-gcc${{ steps.build-inputs.outputs.gcc }}-${{ hashFiles('*.patch', 'extra_config', '.github/workflows/compile_test.yml') }}
+        restore-keys: |
+          kernel-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-inputs.outputs.kernel }}-gcc${{ steps.build-inputs.outputs.gcc }}-
+
     - name: Setting Config
       run: |
         source ./version
@@ -57,12 +77,17 @@ jobs:
         
         cp arch/x86/configs/x86_64_defconfig ./.config
         cat ../extra_config >> .config
-        make olddefconfig
+        make CC="ccache gcc" olddefconfig
         
     - name: Building Kernel
+      env:
+        KBUILD_BUILD_TIMESTAMP: '1970-01-01 00:00:00 UTC'
+        KBUILD_BUILD_USER: ci
+        KBUILD_BUILD_HOST: github-actions
       run: |
         source ./version
         cd linux-$KVER
-        
-        make
-        
+
+        ccache --zero-stats
+        make -j"$(nproc)" CC="ccache gcc"
+        ccache --show-stats
