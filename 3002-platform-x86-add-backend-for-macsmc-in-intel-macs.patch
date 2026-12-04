@@ -15,8 +15,8 @@ Signed-off-by: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 ---
  drivers/platform/x86/Kconfig       |  10 +
  drivers/platform/x86/Makefile      |   1 +
- drivers/platform/x86/macsmc-acpi.c | 695 +++++++++++++++++++++++++++++
- 3 files changed, 706 insertions(+)
+ drivers/platform/x86/macsmc-acpi.c | 688 +++++++++++++++++++++++++++++
+ 3 files changed, 699 insertions(+)
  create mode 100644 drivers/platform/x86/macsmc-acpi.c
 
 diff --git a/drivers/platform/x86/Kconfig b/drivers/platform/x86/Kconfig
@@ -54,10 +54,10 @@ index cab20a414..933aed4a8 100644
  # ASUS
 diff --git a/drivers/platform/x86/macsmc-acpi.c b/drivers/platform/x86/macsmc-acpi.c
 new file mode 100644
-index 000000000..8a93245c9
+index 000000000..4b2d5125e
 --- /dev/null
 +++ b/drivers/platform/x86/macsmc-acpi.c
-@@ -0,0 +1,695 @@
+@@ -0,0 +1,688 @@
 +// SPDX-License-Identifier: GPL-2.0-only OR MIT
 +/*
 + * Apple SMC ACPI backend
@@ -150,16 +150,7 @@ index 000000000..8a93245c9
 +	u8 status;
 +	int ret;
 +
-+	if (smc->interrupt_enabled) {
-+		reinit_completion(&smc->cmd_done);
-+		if (wait_for_completion_timeout(&smc->cmd_done,
-+					msecs_to_jiffies(SMC_TIMEOUT_MS)) > 0)
-+			return 0;
-+
-+		smc->interrupt_enabled = 0;
-+		dev_dbg(smc->dev, "mmio/wait: interrupt missed, reverting to polling\n");
-+	}
-+
++	/* Port readiness and byte handshakes are reported by status bits. */
 +	ret = read_poll_timeout(inb, status, (status & mask) == val,
 +				USEC_PER_MSEC, SMC_TIMEOUT_MS * USEC_PER_MSEC,
 +				false, smc->port_base + SMC_IO_CMD_PORT);
@@ -317,11 +308,12 @@ index 000000000..8a93245c9
 +
 +	if (smc->interrupt_enabled) {
 +		if (wait_for_completion_timeout(&smc->cmd_done,
-+					msecs_to_jiffies(SMC_TIMEOUT_MS)) > 0)
++					msecs_to_jiffies(SMC_TIMEOUT_MS)) &&
++		    (ioread8(smc->iomem_base + SMC_MMIO_KEY_STATUS) & SMC_MMIO_STATUS_DONE))
 +			return 0;
 +
 +		smc->interrupt_enabled = 0;
-+		dev_dbg(smc->dev, "mmio/wait: interrupt missed, reverting to polling\n");
++		dev_dbg(smc->dev, "mmio/wait: no completion from interrupt, reverting to polling\n");
 +	}
 +
 +	ret = read_poll_timeout(ioread8, status, status & SMC_MMIO_STATUS_DONE,
@@ -447,7 +439,8 @@ index 000000000..8a93245c9
 +	int_id = inb(smc->port_base + SMC_IO_INT_ID_PORT);
 +	switch (int_id) {
 +	case SMC_INT_CMD_DONE:
-+		complete(&smc->cmd_done);
++		if (smc->is_mmio)
++			complete(&smc->cmd_done);
 +		break;
 +	case SMC_INT_SHUTDOWN:
 +		schedule_work(&smc->shutdown_work);
@@ -755,4 +748,3 @@ index 000000000..8a93245c9
 +MODULE_DESCRIPTION("Apple SMC ACPI backend");
 -- 
 2.55.0
-
