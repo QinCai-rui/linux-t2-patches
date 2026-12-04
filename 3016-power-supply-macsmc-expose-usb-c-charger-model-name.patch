@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Raymont Qin <git@qincai.xyz>
+Date: Sat, 5 Dec 2026 11:43:01 +1300
+Subject: [PATCH] power: supply: macsmc: expose Intel USB-C charger model names
+
+Expose POWER_SUPPLY_PROP_MODEL_NAME on macsmc-ac when the Intel SMC
+has a USB-C adapter name key. Read the name for the port reporting the
+higher power limit, and omit it when no name is available.
+
+Keep published strings valid for the lifetime of the power supply so
+concurrent sysfs and uevent reads can safely use them. Bound the number
+of names retained across charger swaps.
+
+Signed-off-by: Raymont Qin <git@qincai.xyz>
+---
+ drivers/power/supply/macsmc-power.c | 59 +++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+
+diff --git a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-power.c
+index dfd0003..82ed0b1 100644
+--- a/drivers/power/supply/macsmc-power.c
++++ b/drivers/power/supply/macsmc-power.c
+@@ -18,6 +18,7 @@
+ #include <linux/limits.h>
+ #include <linux/module.h>
+ #include <linux/mfd/macsmc.h>
++#include <linux/mutex.h>
+ #include <linux/notifier.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -68,6 +69,8 @@
+ 
+ #define MACSMC_MAX_BATT_PROPS		50
+ #define MACSMC_MAX_AC_PROPS		10
++#define MACSMC_ADAPTER_NAME_LEN		32
++#define MACSMC_MAX_ADAPTER_NAMES	16
+ 
+ struct macsmc_power {
+ 	struct device *dev;
+@@ -83,6 +86,10 @@ struct macsmc_power {
+ 	char serial_number[MAX_STRING_LENGTH];
+ 	char mfg_date[MAX_STRING_LENGTH];
+ 
++	struct mutex adapter_names_lock; /* Protects insertion into adapter_names. */
++	char adapter_names[MACSMC_MAX_ADAPTER_NAMES][MACSMC_ADAPTER_NAME_LEN + 1];
++	unsigned int num_adapter_names;
++
+ 	bool has_battery;
+ 
+ 	/* Supported feature flags based on SMC key presence */
+@@ -882,6 +889,51 @@ static const struct power_supply_desc macsmc_battery_desc_template = {
+ 	.property_is_writeable	= macsmc_battery_property_is_writeable,
+ };
+ 
++static int macsmc_ac_get_model_name(struct macsmc_power *power,
++				    union power_supply_propval *val)
++{
++	struct apple_smc *smc = power->smc;
++	struct apple_smc_key_info info;
++	char name[MACSMC_ADAPTER_NAME_LEN + 1] = {};
++	u32 d1 = 0, d2 = 0, limit;
++	unsigned int i;
++	smc_key key;
++	int ret;
++
++	/* DnMP is the port's power limit; zero means there is no power source. */
++	if (!apple_smc_read_u32(smc, SMC_KEY(D1MP), &limit))
++		d1 = swab32(limit);
++	if (!apple_smc_read_u32(smc, SMC_KEY(D2MP), &limit))
++		d2 = swab32(limit);
++	if (!d1 && !d2)
++		return -ENODATA;
++
++	key = d2 > d1 ? SMC_KEY(D2in) : SMC_KEY(D1in);
++	ret = apple_smc_get_key_info(smc, key, &info);
++	if (ret < 0 || !info.size || info.size > MACSMC_ADAPTER_NAME_LEN)
++		return -ENODATA;
++
++	ret = apple_smc_read(smc, key, name, info.size);
++	if (ret != info.size || !name[0])
++		return -ENODATA;
++
++	/* The power-supply core consumes strval after get_property returns. */
++	guard(mutex)(&power->adapter_names_lock);
++	for (i = 0; i < power->num_adapter_names; i++) {
++		if (!strcmp(power->adapter_names[i], name))
++			break;
++	}
++	if (i == power->num_adapter_names) {
++		/* Never overwrite a published string or grow memory on hotplug. */
++		if (i == ARRAY_SIZE(power->adapter_names))
++			return -ENODATA;
++		strscpy(power->adapter_names[i], name);
++		power->num_adapter_names++;
++	}
++	val->strval = power->adapter_names[i];
++	return 0;
++}
++
+ static int macsmc_ac_get_property(struct power_supply *psy,
+ 				  enum power_supply_property psp,
+ 				  union power_supply_propval *val)
+@@ -954,6 +1006,8 @@ static int macsmc_ac_get_property(struct power_supply *psy,
+ 		else
+ 			val->intval = vu32 * 1000;
+ 		break;
++	case POWER_SUPPLY_PROP_MODEL_NAME:
++		return macsmc_ac_get_model_name(power, val);
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1333,6 +1387,11 @@ static int macsmc_power_probe(struct platform_device *pdev)
+ 				props[nprops++] = POWER_SUPPLY_PROP_VOLTAGE_NOW;
+ 			if (apple_smc_key_exists(power->smc, SMC_KEY(ACPW)))
+ 				props[nprops++] = POWER_SUPPLY_PROP_INPUT_POWER_LIMIT;
++			if (apple_smc_key_exists(smc, SMC_KEY(D1in)) ||
++			    apple_smc_key_exists(smc, SMC_KEY(D2in))) {
++				mutex_init(&power->adapter_names_lock);
++				props[nprops++] = POWER_SUPPLY_PROP_MODEL_NAME;
++			}
+ 		} else {
+ 			/* Input power limits are usually available */
+ 			if (apple_smc_key_exists(power->smc, SMC_KEY(ACPW)))
