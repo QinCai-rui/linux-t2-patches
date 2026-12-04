@@ -1,0 +1,95 @@
+From 8236a115af289d7cd1b2c6c7cc9457b61bae53c1 Mon Sep 17 00:00:00 2001
+From: QinCai-rui <git@qincai.xyz>
+Date: Fri, 4 Dec 2026 14:38:06 +1300
+Subject: [PATCH] Bluetooth: hci_bcm4377: drain reprobe work before unload
+
+The PCI reference held by a resume work item does not keep the module
+loaded. Put reprobes on a driver-owned workqueue. Stop queuing under a
+lock and drain the queue before unregistering the PCI driver.
+
+Do not wait from device removal: the reprobe worker itself unbinds the
+device.
+---
+ drivers/bluetooth/hci_bcm4377.c | 48 +++++++++++++++++++++++++++++++--
+ 1 file changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/bluetooth/hci_bcm4377.c b/drivers/bluetooth/hci_bcm4377.c
+index 0d2103c..05c7a87 100644
+--- a/drivers/bluetooth/hci_bcm4377.c
++++ b/drivers/bluetooth/hci_bcm4377.c
+@@ -2467,6 +2467,9 @@ struct bcm4377_reprobe {
+ 	struct pci_dev *pdev;
+ };
+ 
++static DEFINE_SPINLOCK(bcm4377_reprobe_lock);
++static struct workqueue_struct *bcm4377_reprobe_wq;
++
+ static void bcm4377_reprobe_work(struct work_struct *work)
+ {
+ 	struct bcm4377_reprobe *reprobe =
+@@ -2497,6 +2500,7 @@ static int bcm4377_resume(struct device *dev)
+ 	 * without its firmware. Probe it again.
+ 	 */
+ 	if (pm_resume_via_firmware()) {
++		struct workqueue_struct *wq;
+ 		struct bcm4377_reprobe *reprobe;
+ 
+ 		reprobe = kzalloc_obj(*reprobe);
+@@ -2506,7 +2510,17 @@ static int bcm4377_resume(struct device *dev)
+ 		bcm4377->fw_lost = true;
+ 		reprobe->pdev = pci_dev_get(pdev);
+ 		INIT_WORK(&reprobe->work, bcm4377_reprobe_work);
+-		schedule_work(&reprobe->work);
++
++		spin_lock(&bcm4377_reprobe_lock);
++		wq = bcm4377_reprobe_wq;
++		if (wq)
++			queue_work(wq, &reprobe->work);
++		spin_unlock(&bcm4377_reprobe_lock);
++
++		if (!wq) {
++			pci_dev_put(reprobe->pdev);
++			kfree(reprobe);
++		}
+ 		return 0;
+ 	}
+ 
+@@ -2621,7 +2635,37 @@ static struct pci_driver bcm4377_pci_driver = {
+ 	.probe = bcm4377_probe,
+ 	.driver.pm = &bcm4377_ops,
+ };
+-module_pci_driver(bcm4377_pci_driver);
++
++static int __init bcm4377_init(void)
++{
++	int ret;
++
++	bcm4377_reprobe_wq = alloc_workqueue("bcm4377_reprobe", WQ_PERCPU, 0);
++	if (!bcm4377_reprobe_wq)
++		return -ENOMEM;
++
++	ret = pci_register_driver(&bcm4377_pci_driver);
++	if (ret)
++		destroy_workqueue(bcm4377_reprobe_wq);
++
++	return ret;
++}
++module_init(bcm4377_init);
++
++static void __exit bcm4377_exit(void)
++{
++	struct workqueue_struct *wq;
++
++	/* Stop queuing and let device_reprobe() finish before unregistering. */
++	spin_lock(&bcm4377_reprobe_lock);
++	wq = bcm4377_reprobe_wq;
++	bcm4377_reprobe_wq = NULL;
++	spin_unlock(&bcm4377_reprobe_lock);
++
++	destroy_workqueue(wq);
++	pci_unregister_driver(&bcm4377_pci_driver);
++}
++module_exit(bcm4377_exit);
+ 
+ MODULE_AUTHOR("Sven Peter <sven@svenpeter.dev>");
+ MODULE_DESCRIPTION("Bluetooth support for Broadcom 4377/4378/4387/4388 devices");

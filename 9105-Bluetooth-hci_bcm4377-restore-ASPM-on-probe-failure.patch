@@ -1,0 +1,115 @@
+From 64d5568b9fec8c0ca6d0cd93f801f9369e259f96 Mon Sep 17 00:00:00 2001
+From: QinCai-rui <git@qincai.xyz>
+Date: Fri, 4 Dec 2026 14:38:45 +1300
+Subject: [PATCH] Bluetooth: hci_bcm4377: restore ASPM on probe failure
+
+A probe can fail after saving and disabling ASPM. Route each failure
+before HCI registration through the same ASPM restore as a successful
+start. Preserve the original error codes so retries work as before.
+---
+ drivers/bluetooth/hci_bcm4377.c | 49 ++++++++++++++++++++-------------
+ 1 file changed, 30 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/bluetooth/hci_bcm4377.c b/drivers/bluetooth/hci_bcm4377.c
+index 05c7a87..ccc7235 100644
+--- a/drivers/bluetooth/hci_bcm4377.c
++++ b/drivers/bluetooth/hci_bcm4377.c
+@@ -2357,24 +2357,28 @@ static int bcm4377_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ 
+ 	ret = pcim_enable_device(pdev);
+ 	if (ret)
+-		return ret;
++		goto restore_aspm;
+ 	pci_set_master(pdev);
+ 
+ 	ret = bcm4377_init_cfg(bcm4377);
+ 	if (ret)
+-		return ret;
++		goto restore_aspm;
+ 
+ 	bcm4377->bar0 = pcim_iomap(pdev, 0, 0);
+-	if (!bcm4377->bar0)
+-		return -EBUSY;
++	if (!bcm4377->bar0) {
++		ret = -EBUSY;
++		goto restore_aspm;
++	}
+ 	bcm4377->bar2 = pcim_iomap(pdev, 2, 0);
+-	if (!bcm4377->bar2)
+-		return -EBUSY;
++	if (!bcm4377->bar2) {
++		ret = -EBUSY;
++		goto restore_aspm;
++	}
+ 
+ 	ret = bcm4377_parse_otp(bcm4377);
+ 	if (ret) {
+ 		dev_err(&pdev->dev, "Reading OTP failed with %d\n", ret);
+-		return ret;
++		goto restore_aspm;
+ 	}
+ 
+ 	/*
+@@ -2383,28 +2387,34 @@ static int bcm4377_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ 	 * MSIs are acked automatically instead.
+ 	 */
+ 	ret = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_MSI);
+-	if (ret < 0)
+-		return -ENODEV;
++	if (ret < 0) {
++		ret = -ENODEV;
++		goto restore_aspm;
++	}
+ 	ret = devm_add_action_or_reset(&pdev->dev, bcm4377_pci_free_irq_vectors,
+ 				       pdev);
+ 	if (ret)
+-		return ret;
++		goto restore_aspm;
+ 
+ 	irq = pci_irq_vector(pdev, 0);
+-	if (irq <= 0)
+-		return -ENODEV;
++	if (irq <= 0) {
++		ret = -ENODEV;
++		goto restore_aspm;
++	}
+ 
+ 	ret = devm_request_irq(&pdev->dev, irq, bcm4377_irq, 0, "bcm4377",
+ 			       bcm4377);
+ 	if (ret)
+-		return ret;
++		goto restore_aspm;
+ 
+ 	hdev = hci_alloc_dev();
+-	if (!hdev)
+-		return -ENOMEM;
++	if (!hdev) {
++		ret = -ENOMEM;
++		goto restore_aspm;
++	}
+ 	ret = devm_add_action_or_reset(&pdev->dev, bcm4377_hci_free_dev, hdev);
+ 	if (ret)
+-		return ret;
++		goto restore_aspm;
+ 
+ 	bcm4377->hdev = hdev;
+ 
+@@ -2430,14 +2440,15 @@ static int bcm4377_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ 
+ 	ret = bcm4377_boot(bcm4377);
+ 	if (ret)
+-		return ret;
++		goto restore_aspm;
+ 
+ 	ret = bcm4377_setup_rti(bcm4377);
+-	if (ret)
+-		return ret;
+ 
++restore_aspm:
+ 	if (bcm4377->hw->disable_aspm)
+ 		bcm4377_restore_aspm(bcm4377);
++	if (ret)
++		return ret;
+ 
+ 	ret = hci_register_dev(hdev);
+ 	if (ret < 0)
