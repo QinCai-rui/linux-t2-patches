@@ -1,4 +1,4 @@
-From 07ba22f4cfab21cd14930434d5ad1a59a6c6520d Mon Sep 17 00:00:00 2001
+From 21953d59eee8dde67549537c7a079e9d746fda6d Mon Sep 17 00:00:00 2001
 From: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 Date: Sat, 3 Oct 2026 21:15:47 -0400
 Subject: [PATCH 05/15] iio/accel: add driver for apple SMS
@@ -13,9 +13,9 @@ Signed-off-by: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 ---
  drivers/iio/accel/Kconfig        |  10 ++
  drivers/iio/accel/Makefile       |   1 +
- drivers/iio/accel/macsmc-accel.c | 257 +++++++++++++++++++++++++++++++
+ drivers/iio/accel/macsmc-accel.c | 289 +++++++++++++++++++++++++++++++
  drivers/mfd/macsmc-core.c        |  10 ++
- 4 files changed, 278 insertions(+)
+ 4 files changed, 310 insertions(+)
  create mode 100644 drivers/iio/accel/macsmc-accel.c
 
 diff --git a/drivers/iio/accel/Kconfig b/drivers/iio/accel/Kconfig
@@ -53,10 +53,10 @@ index fa440a859..52fe661de 100644
  obj-$(CONFIG_MMA7455_I2C)	+= mma7455_i2c.o
 diff --git a/drivers/iio/accel/macsmc-accel.c b/drivers/iio/accel/macsmc-accel.c
 new file mode 100644
-index 000000000..fcca0b8fa
+index 000000000..c912658f4
 --- /dev/null
 +++ b/drivers/iio/accel/macsmc-accel.c
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,289 @@
 +// SPDX-License-Identifier: GPL-2.0-only OR MIT
 +/*
 + * Apple SMC sudden motion sensor (SMS) driver
@@ -69,6 +69,7 @@ index 000000000..fcca0b8fa
 + */
 +
 +#include <linux/array_size.h>
++#include <linux/bitops.h>
 +#include <linux/bits.h>
 +#include <linux/container_of.h>
 +#include <linux/delay.h>
@@ -89,6 +90,8 @@ index 000000000..fcca0b8fa
 +	struct apple_smc *smc;
 +	struct iio_dev *indio_dev;
 +	struct notifier_block nb;
++	/* Each event spec has a distinct IIO event direction. */
++	unsigned long enabled_events;
 +};
 +
 +static int macsmc_accel_read(struct macsmc_accel *drv, smc_key key, s16 *p)
@@ -161,6 +164,27 @@ index 000000000..fcca0b8fa
 +	return IIO_VAL_INT;
 +}
 +
++static int macsmc_accel_read_event_config(struct iio_dev *indio_dev,
++					 const struct iio_chan_spec *chan,
++					 enum iio_event_type type,
++					 enum iio_event_direction dir)
++{
++	struct macsmc_accel *drv = iio_priv(indio_dev);
++
++	return test_bit(dir, &drv->enabled_events);
++}
++
++static int macsmc_accel_write_event_config(struct iio_dev *indio_dev,
++					  const struct iio_chan_spec *chan,
++					  enum iio_event_type type,
++					  enum iio_event_direction dir, bool state)
++{
++	struct macsmc_accel *drv = iio_priv(indio_dev);
++
++	assign_bit(dir, &drv->enabled_events, state);
++	return 0;
++}
++
 +static int macsmc_accel_event(struct notifier_block *nb, unsigned long event, void *data)
 +{
 +	struct macsmc_accel *drv = container_of(nb, struct macsmc_accel, nb);
@@ -183,7 +207,8 @@ index 000000000..fcca0b8fa
 +		return NOTIFY_DONE;
 +	}
 +
-+	iio_push_event(drv->indio_dev, code, iio_get_time_ns(drv->indio_dev));
++	if (test_bit(IIO_EVENT_CODE_EXTRACT_DIR(code), &drv->enabled_events))
++		iio_push_event(drv->indio_dev, code, iio_get_time_ns(drv->indio_dev));
 +	return NOTIFY_OK;
 +}
 +
@@ -199,6 +224,7 @@ index 000000000..fcca0b8fa
 +	{
 +		.type = IIO_EV_TYPE_THRESH,
 +		.dir = IIO_EV_DIR_FALLING,
++		.mask_separate = BIT(IIO_EV_INFO_ENABLE),
 +	},
 +};
 +
@@ -206,10 +232,12 @@ index 000000000..fcca0b8fa
 +	{
 +		.type = IIO_EV_TYPE_THRESH,
 +		.dir = IIO_EV_DIR_RISING,
++		.mask_separate = BIT(IIO_EV_INFO_ENABLE),
 +	},
 +	{
 +		.type = IIO_EV_TYPE_CHANGE,
 +		.dir = IIO_EV_DIR_NONE,
++		.mask_separate = BIT(IIO_EV_INFO_ENABLE),
 +	},
 +};
 +
@@ -249,7 +277,9 @@ index 000000000..fcca0b8fa
 +};
 +
 +static const struct iio_info macsmc_accel_info = {
-+	.read_raw = macsmc_accel_read_raw
++	.read_raw = macsmc_accel_read_raw,
++	.read_event_config = macsmc_accel_read_event_config,
++	.write_event_config = macsmc_accel_write_event_config,
 +};
 +
 +static int macsmc_accel_restore(struct device *dev)
@@ -281,15 +311,8 @@ index 000000000..fcca0b8fa
 +		return ret;
 +
 +	drv->indio_dev = indio_dev;
-+	drv->nb.notifier_call = macsmc_accel_event;
-+	ret = blocking_notifier_chain_register(drv->smc->event_handlers, &drv->nb);
-+	if (ret)
-+		return ret;
-+
-+	ret = devm_add_action_or_reset(&pdev->dev, macsmc_accel_unregister_notifier, drv);
-+	if (ret)
-+		return ret;
-+
++	drv->enabled_events = BIT(IIO_EV_DIR_FALLING) | BIT(IIO_EV_DIR_RISING) |
++			      BIT(IIO_EV_DIR_NONE);
 +	platform_set_drvdata(pdev, drv);
 +
 +	indio_dev->name = "macsmc-accel";
@@ -298,7 +321,16 @@ index 000000000..fcca0b8fa
 +	indio_dev->channels = macsmc_accel_channels;
 +	indio_dev->num_channels = ARRAY_SIZE(macsmc_accel_channels);
 +
-+	return devm_iio_device_register(&pdev->dev, indio_dev);
++	ret = devm_iio_device_register(&pdev->dev, indio_dev);
++	if (ret)
++		return ret;
++
++	drv->nb.notifier_call = macsmc_accel_event;
++	ret = blocking_notifier_chain_register(drv->smc->event_handlers, &drv->nb);
++	if (ret)
++		return ret;
++
++	return devm_add_action_or_reset(&pdev->dev, macsmc_accel_unregister_notifier, drv);
 +}
 +
 +static struct platform_driver macsmc_accel_driver = {
@@ -344,4 +376,3 @@ index 6014df4fe..6567d2f1f 100644
  			ARRAY_SIZE(apple_smc_rtkit_devs), NULL, 0, NULL);
 -- 
 2.55.0
-
