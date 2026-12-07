@@ -1,0 +1,74 @@
+From: Raymont Qin <git@qincai.xyz>
+Subject: [PATCH] Bluetooth: hci_bcm4377: quiesce MSI before suspend
+
+On MacBookAir9,1, the Bluetooth interrupt handler can read BAR2 after
+PCI power management has made it inaccessible. The driver logs
+"RTI status is -1" and PCIe error containment can isolate Bluetooth
+and Wi-Fi on their shared port before the machine enters S3.
+
+Disable and drain the MSI handler after HCI suspend and before returning
+to PCI power management. Re-enable it on resume when the driver keeps the
+same instance. On a firmware-assisted resume, the existing reprobe frees
+the old IRQ and requests a new one.
+
+Link: https://github.com/t2linux/kernel/issues/48
+Link: https://github.com/t2linux/linux-t2-patches/pull/87
+---
+ drivers/bluetooth/hci_bcm4377.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/bluetooth/hci_bcm4377.c b/drivers/bluetooth/hci_bcm4377.c
+index ccc7235..7693d62 100644
+--- a/drivers/bluetooth/hci_bcm4377.c
++++ b/drivers/bluetooth/hci_bcm4377.c
+@@ -11,6 +11,7 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/dmi.h>
+ #include <linux/firmware.h>
++#include <linux/interrupt.h>
+ #include <linux/module.h>
+ #include <linux/msi.h>
+ #include <linux/of.h>
+@@ -572,6 +573,7 @@ struct bcm4377_data {
+ 
+ 	/* set when the controller lost its firmware during system sleep */
+ 	bool fw_lost;
++	bool irq_quiesced;
+ 
+ 	/* Link Control value saved while ASPM is disabled for the boot */
+ 	u16 link_ctl;
+@@ -2470,6 +2472,12 @@ static int bcm4377_suspend(struct device *dev)
+ 	iowrite32(BCM4377_BAR0_SLEEP_CONTROL_QUIESCE,
+ 		  bcm4377->bar0 + BCM4377_BAR0_SLEEP_CONTROL);
+ 
++	/* Drain the handler before PCI PM can make BAR2 inaccessible. */
++	if (!bcm4377->irq_quiesced) {
++		disable_irq(pci_irq_vector(pdev, 0));
++		bcm4377->irq_quiesced = true;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -2508,7 +2516,8 @@ static int bcm4377_resume(struct device *dev)
+ 	/*
+ 	 * The controller is powered off when the platform firmware handles
+ 	 * the system sleep, as with ACPI S3 on x86 Macs, and comes back
+-	 * without its firmware. Probe it again.
++	 * without its firmware. Keep the old IRQ disabled until reprobe
++	 * frees it. The new instance requests its own IRQ.
+ 	 */
+ 	if (pm_resume_via_firmware()) {
+ 		struct workqueue_struct *wq;
+@@ -2538,6 +2547,11 @@ static int bcm4377_resume(struct device *dev)
+ 	iowrite32(BCM4377_BAR0_SLEEP_CONTROL_UNQUIESCE,
+ 		  bcm4377->bar0 + BCM4377_BAR0_SLEEP_CONTROL);
+ 
++	if (bcm4377->irq_quiesced) {
++		bcm4377->irq_quiesced = false;
++		enable_irq(pci_irq_vector(pdev, 0));
++	}
++
+ 	return hci_resume_dev(bcm4377->hdev);
+ }
+ 
