@@ -14,11 +14,11 @@ the old IRQ and requests a new one.
 Link: https://github.com/t2linux/kernel/issues/48
 Link: https://github.com/t2linux/linux-t2-patches/pull/87
 ---
- drivers/bluetooth/hci_bcm4377.c | 14 +++++++++++++-
- 1 file changed, 13 insertions(+), 1 deletion(-)
+ drivers/bluetooth/hci_bcm4377.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/bluetooth/hci_bcm4377.c b/drivers/bluetooth/hci_bcm4377.c
-index ccc7235..10f941c 100644
+index ccc7235..7693d62 100644
 --- a/drivers/bluetooth/hci_bcm4377.c
 +++ b/drivers/bluetooth/hci_bcm4377.c
 @@ -11,6 +11,7 @@
@@ -37,18 +37,20 @@ index ccc7235..10f941c 100644
  
  	/* Link Control value saved while ASPM is disabled for the boot */
  	u16 link_ctl;
-@@ -2470,6 +2472,10 @@ static int bcm4377_suspend(struct device *dev)
+@@ -2470,6 +2472,12 @@ static int bcm4377_suspend(struct device *dev)
  	iowrite32(BCM4377_BAR0_SLEEP_CONTROL_QUIESCE,
  		  bcm4377->bar0 + BCM4377_BAR0_SLEEP_CONTROL);
  
 +	/* Drain the handler before PCI PM can make BAR2 inaccessible. */
-+	disable_irq(pci_irq_vector(pdev, 0));
-+	bcm4377->irq_quiesced = true;
++	if (!bcm4377->irq_quiesced) {
++		disable_irq(pci_irq_vector(pdev, 0));
++		bcm4377->irq_quiesced = true;
++	}
 +
  	return 0;
  }
  
-@@ -2508,7 +2514,8 @@ static int bcm4377_resume(struct device *dev)
+@@ -2508,7 +2516,8 @@ static int bcm4377_resume(struct device *dev)
  	/*
  	 * The controller is powered off when the platform firmware handles
  	 * the system sleep, as with ACPI S3 on x86 Macs, and comes back
@@ -58,7 +60,7 @@ index ccc7235..10f941c 100644
  	 */
  	if (pm_resume_via_firmware()) {
  		struct workqueue_struct *wq;
-@@ -2538,6 +2545,11 @@ static int bcm4377_resume(struct device *dev)
+@@ -2538,6 +2547,11 @@ static int bcm4377_resume(struct device *dev)
  	iowrite32(BCM4377_BAR0_SLEEP_CONTROL_UNQUIESCE,
  		  bcm4377->bar0 + BCM4377_BAR0_SLEEP_CONTROL);
  
