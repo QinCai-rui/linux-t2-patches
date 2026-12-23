@@ -261,7 +261,7 @@ index bf7dd0fbf..59e11f450 100644
 +	    hdev->type != HID_TYPE_SPI_KEYBOARD)
 +		return -ENODEV;
 +
- 	asc = devm_kzalloc(&hdev->dev, sizeof(*asc), GFP_KERNEL);
+ 	asc = devm_kzalloc_obj(&hdev->dev, *asc);
  	if (asc == NULL) {
  		hid_err(hdev, "can't alloc apple descriptor\n");
 @@ -1198,6 +1215,8 @@ static const struct hid_device_id apple_devices[] = {
@@ -424,7 +424,7 @@ index 9d325e29d..d72e1121e 100644
 +	if ((id->bus == BUS_SPI || id->bus == BUS_HOST) && fnmode == FKEYS_IGNORE)
 +		quirks &= ~APPLE_ISO_TILDE_QUIRK;
 +
- 	asc = devm_kzalloc(&hdev->dev, sizeof(*asc), GFP_KERNEL);
+ 	asc = devm_kzalloc_obj(&hdev->dev, *asc);
  	if (asc == NULL) {
  		hid_err(hdev, "can't alloc apple descriptor\n");
 @@ -1218,7 +1245,7 @@ static const struct hid_device_id apple_devices[] = {
@@ -1015,7 +1015,7 @@ index c2288961e..88a5f71d1 100644
 +	    hdev->type != HID_TYPE_SPI_MOUSE)
 +		return -ENODEV;
 +
- 	msc = devm_kzalloc(&hdev->dev, sizeof(*msc), GFP_KERNEL);
+ 	msc = devm_kzalloc_obj(&hdev->dev, *msc);
  	if (msc == NULL) {
  		hid_err(hdev, "can't alloc magicmouse descriptor\n");
  		return -ENOMEM;
